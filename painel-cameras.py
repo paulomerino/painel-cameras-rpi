@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Painel de câmeras no HDMI: rodízio de snapshots RTSP desenhado no framebuffer.
+"""Painel de câmeras no HDMI: snapshots RTSP desenhados no framebuffer, em rodízio
+(uma câmera por vez) ou em grade (todas ao mesmo tempo; câmera offline sai da tela).
 
 - Uma thread por câmera mantém um ffmpeg conectado (reinicia se cair ou travar)
   que grava 1 quadro a cada PAINEL_PAUSA s em /run/painel (RAM, não desgasta o

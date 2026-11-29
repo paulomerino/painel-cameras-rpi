@@ -1,5 +1,5 @@
 [Unit]
-Description=Painel de câmeras no HDMI (rodízio de snapshots)
+Description=Painel de câmeras no HDMI (snapshots em rodízio ou grade)
 After=network-online.target
 Wants=network-online.target
 

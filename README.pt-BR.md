@@ -3,9 +3,11 @@
 Português · [English](README.md)
 
 Transforma um Raspberry Pi antigo (testado num **Pi 1 Model B, ARMv6, ~175 MB de RAM**) num painel de
-câmeras IP para uma TV/monitor HDMI: mostra **snapshots em rodízio**, grava as fotos em disco e apaga as
-antigas sozinho. Sem desktop, sem navegador, sem Docker: um script Python que desenha direto no
-framebuffer, e o `ffmpeg` para buscar os quadros.
+câmeras IP para uma TV/monitor HDMI: mostra **snapshots** (uma câmera por vez, ou **todas lado a lado**), grava
+as fotos em disco e apaga as antigas sozinho. Sem desktop, sem navegador, sem Docker: um script Python que
+desenha direto no framebuffer, e o `ffmpeg` para buscar os quadros.
+
+Layout `rodizio` (padrão): uma câmera por vez, em tela cheia, em rodízio.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
@@ -18,15 +20,35 @@ framebuffer, e o `ffmpeg` para buscar os quadros.
 └──────────────────────────────────────────────────────────────┘
 ```
 
+Layout `grade` (`PAINEL_LAYOUT=grade`): todas as câmeras ao mesmo tempo. Uma câmera que fica offline sai da
+tela e as outras ocupam o espaço dela.
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Garagem                 │ Camera 2                29/11  16:49 │
+│ atualizado agora        │ atualizado há 5s                     │
+├─────────────────────────┼──────────────────────────────────────┤
+│                         │                                      │
+│    snapshot da câmera 1 │         snapshot da câmera 2         │
+│                         │                                      │
+└─────────────────────────┴──────────────────────────────────────┘
+```
+
 ## O que faz
 
-- **Rodízio de snapshots RTSP** entre uma ou mais câmeras. Chega uma imagem nova a cada ~12 s num Pi 1 com a
-  câmera de teste: o ritmo segue os quadros-chave da câmera (ver "Como funciona").
+- **Snapshots RTSP** de uma ou mais câmeras, em rodízio (`rodizio`) ou todas ao mesmo tempo, lado a lado
+  (`grade`). Chega uma imagem nova a cada ~4–12 s num Pi 1, conforme a câmera e o codec dela: o ritmo segue os
+  quadros-chave da câmera (ver "Como funciona" e "Desempenho medido").
 - **Barra** com nome da câmera, "atualizado há Ns" e relógio. Mostra **SEM SINAL** se a imagem ficar velha (60 s).
+- **Câmera offline sai da grade** (layout `grade`): depois de `PAINEL_OFFLINE_S` segundos (padrão 60) sem quadro
+  novo, a câmera sai da tela e as outras usam o espaço (uma câmera sozinha vai para tela cheia). Ela volta
+  depois de `PAINEL_VOLTA_QUADROS` quadros seguidos. Se todas as câmeras ficarem offline, todas continuam na
+  tela mostrando SEM SINAL.
 - **Grava as fotos** em `/var/lib/painel/<câmera>/<AAAA-MM-DD>/<HH-MM-SS>.jpg` (no máximo uma a cada
   `PAINEL_GRAVAR_INTERVALO`, padrão 10 s), com **retenção por idade** (padrão 5 dias) e **limite de tamanho**
   (padrão 8 GB, apaga as mais antigas primeiro).
-  As fotos são gravadas na **resolução original da câmera**; a TV recebe uma cópia reduzida do mesmo quadro.
+  As fotos são gravadas na **resolução original da câmera** (ou limitadas com `CAMn_ALTURA_MAX`, por exemplo
+  `720`); a TV recebe uma cópia reduzida do mesmo quadro.
 - Só grava com o **relógio sincronizado** (o Pi não tem relógio de bateria) e com mais de 2 GB livres.
 - A configuração é um único arquivo `/etc/painel-cameras.env` (modo 600), com as senhas fora do código.
 
@@ -38,7 +60,9 @@ framebuffer, e o `ffmpeg` para buscar os quadros.
 ## Requisitos
 
 - Raspberry Pi com **Raspberry Pi OS Lite** (Debian 12 *bookworm*) e saída HDMI. Testado em Pi 1 Model B (armv6).
-- Câmera(s) IP com **RTSP** e **H.264** (testado com uma Yoosee, `rtsp://IP:554/onvif1`, autenticação Digest).
+- Câmera(s) IP com **RTSP** (testado com duas câmeras da família Yoosee, `rtsp://IP:554/onvif1`, autenticação
+  Digest): uma **H.264** 720p e uma **H.265 (HEVC)** 1080p. H.264 é o caso leve; decodificar HEVC 1080p por
+  software num Pi 1 pesa muito (veja em "Desempenho medido" o que ajuda: um substream ou `CAMn_ALTURA_MAX`).
 - Acesso `sudo` no Pi. As dependências (`ffmpeg`, `python3-pil`) são instaladas pelo `install.sh`.
 
 ## Instalação
@@ -104,7 +128,14 @@ Depois de mudar o arquivo: `sudo systemctl restart painel-cameras`.
 - O laço principal reescreve **só as 48 linhas da barra superior** uma vez por segundo (relógio e "atualizado
   há Ns"). A tela inteira só é reescrita quando a imagem muda (quadro novo, troca de câmera, SEM SINAL), mais um
   refresh completo a cada 60 s por segurança.
-- Com várias câmeras há um `ffmpeg` por câmera; isso só foi medido com uma.
+- Com várias câmeras há um `ffmpeg` por câmera (medido com duas, veja abaixo).
+- No layout `grade`, cada `ffmpeg` reduz o quadro para o tamanho da célula dele na tela. Quando o layout muda
+  (uma câmera cai ou volta), o `ffmpeg` das câmeras que ficam é reiniciado com o novo tamanho, e a reconexão leva
+  cerca de 30 s; esse reinício planejado não conta como falha e renova o prazo de offline. Uma câmera conta como
+  offline depois de `PAINEL_OFFLINE_S` s sem quadro novo, contados do último quadro, do último reinício
+  planejado ou da partida do painel, o que for mais recente.
+- `CAMn_ALTURA_MAX` reduz o quadro uma única vez, logo depois de escolhê-lo e antes das duas saídas JPEG (a foto
+  gravada e a cópia da TV saem do quadro menor), então economiza CPU além de disco.
 - O console de texto é colocado em modo gráfico (`KD_GRAPHICS`) para não desenhar por cima do painel.
 - A limpeza das fotos roda de hora em hora e **não carrega a lista de arquivos na memória**: os nomes já
   ordenam por data, então basta percorrer as pastas em ordem.
@@ -126,6 +157,23 @@ A RAM não foi medida de novo nesta versão. Avisos do decodificador como `Too s
 packet` aparecem de vez em quando (perda de pacotes UDP); o `ffmpeg` continua rodando, e um quadro danificado
 pode mostrar artefatos.
 
+### Duas câmeras, layout `grade` (Pi 1 Model B)
+
+Câmera 1: H.264, 1280×720. Câmera 2: **H.265 (HEVC)**, stream principal 1920×1080 (`/onvif1`) e substream
+640×360 (`/onvif2`); os quadros-chave dela vêm a cada ~6 s. Intervalo médio entre fotos gravadas, medido em
+janelas de ~6 minutos (uma única sessão, amostras pequenas: trate como ordem de grandeza):
+
+| Configuração da câmera 2 | Câmera 1 | Câmera 2 | Observações |
+|---|---|---|---|
+| `/onvif1` 1080p, `rodizio` (teste anterior) | ~7 s | ~15 s, irregular | swap em uso (~90 MB), carga ~5, 27 % de espera de disco |
+| `/onvif2` (fotos 360p) | 4,1 s | 6,2 s | carga ~2,5, swap ~49 MB |
+| `/onvif1` fotos 1080p | 5,2 s | 11,9 s | uma queda de conexão na janela, swap ~82 MB |
+| `/onvif1` + `CAM2_ALTURA_MAX=720` | 4,4 s | 6,5 s | fotos 720p nas duas câmeras, carga ~3,6, swap ~72 MB, 57 °C |
+
+O que deixa o Pi 1 lento é decodificar HEVC 1080p por software. Reduzir o quadro para 720p antes de gerar os JPEGs
+bastou para a câmera 2 voltar a ~6,5 s por foto, sem abrir mão do stream principal. Logo depois de (re)iniciar, o
+primeiro quadro levou cerca de 30 s (câmera 1) e cerca de 45 s ou mais (câmera 2).
+
 ## Espaço das fotos
 
 Estimativa com ~200 KB por foto (varia com a cena; à noite, com infravermelho, pode mudar). Com a câmera de
@@ -139,6 +187,9 @@ teste, uma foto é gravada a cada ~12 s:
 
 Com o teto padrão de 8 GB, 5 dias de fotos a cada ~12 s ficam no limite: se passar, as fotos mais antigas são
 apagadas primeiro. Aumente `PAINEL_GRAVAR_INTERVALO` ou reduza `PAINEL_RETENCAO_DIAS` para ter mais folga.
+Várias câmeras e captura mais rápida (por exemplo `PAINEL_PAUSA=4`) multiplicam esses números, e o teto é
+compartilhado por todas as câmeras, então com duas câmeras a retenção real pode ficar menor que
+`PAINEL_RETENCAO_DIAS`: aumente `PAINEL_LIMITE_GB` se quiser guardar todos os dias.
 
 ## Acessar as fotos
 
@@ -174,6 +225,18 @@ criptografia. Não exponha o Pi à internet; para acesso remoto, use uma VPN (Wi
   visível em `ps` para qualquer usuário do Pi **o tempo todo**. Veja "Esconder a senha do `ps`" abaixo.
 - **RTSP em `tcp` falhou na câmera de teste** (`Nonmatching transport in server reply`), então a conexão
   contínua também usa UDP. Perda de pacotes aparece como avisos do decodificador, não como conexão caída.
+- **Pare o serviço antes de sondar uma câmera à mão.** Execuções de `ffprobe` iniciadas com o painel conectado
+  não devolveram nada nas câmeras de teste (elas parecem não gostar de sessões extras; não confirmado), e pesam
+  muito num Pi 1. Pare o serviço antes e codifique a senha na URL RTSP (URL-encode) se ela tiver caracteres
+  especiais.
+- **Limitação conhecida:** logo depois de (re)iniciar o painel, a câmera HEVC 1080p costuma levar ~45 s ou mais
+  para o primeiro quadro, estourar o vigia de 45 s "sem quadros novos", ser reiniciada e, por isso, ficar fora
+  da `grade` nos primeiros minutos. Ela volta sozinha. Com o painel parado, a mesma câmera entregou o primeiro
+  quadro em ~15–17 s (duas medições, e reduzir `-analyzeduration`/`-probesize` não mudou isso), então o atraso
+  parece vir de as duas câmeras iniciarem juntas num Pi de um núcleo, e não da câmera. Não confirmado.
+- **Uma linha "gravação em espera: relógio ainda não sincronizado" a cada ~5 minutos** pode aparecer no log mesmo
+  com o relógio sincronizado (a checagem do `timedatectl` pode estourar o tempo com o Pi ocupado); a gravação
+  pausa por até 15 s quando isso acontece.
 
 ## Segurança e privacidade
 
@@ -214,7 +277,9 @@ python3 -m unittest discover -s tests -v
 Cobrem a leitura da configuração (inclusive senha com `$`, `"` e `\`), a ordem numérica das câmeras, a
 máscara da senha, a limpeza de fotos por idade e por tamanho, o comando contínuo do `ffmpeg` (só quadros-chave,
 gravação atômica, escape da URL), o redesenho só da barra (a barra isolada é idêntica, byte a byte, ao topo de um
-quadro completo) e o intervalo entre fotos gravadas. Precisam do Pillow (no Pi: `python3-pil`) e de **Linux**,
+quadro completo), o intervalo entre fotos gravadas, o layout `grade` (geometria das células, desenho com uma
+câmera sem imagem), a lógica de offline (sair da tela, voltar após quadros seguidos, tolerância na partida,
+reinícios planejados, todas as câmeras offline) e o filtro do `CAMn_ALTURA_MAX`. Precisam do Pillow (no Pi: `python3-pil`) e de **Linux**,
 porque o script importa `fcntl`; no Windows, rode no Pi.
 
 ## Desinstalar
