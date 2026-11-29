@@ -71,7 +71,9 @@ One camera per prefix: `CAM1_`, `CAM2_`, …. The password is read literally (no
 | `CAMn_PORTA` | `554` | RTSP port |
 | `CAMn_CAMINHO` | `/onvif1` | Stream path (varies by manufacturer) |
 | `CAMn_TRANSPORTE` | `udp` | `udp` or `tcp` (see "Technical notes") |
-| `PAINEL_ROTACAO` | `10` | Seconds each camera stays on screen |
+| `CAMn_ALTURA_MAX` | `0` | Maximum height in px of the recorded photos (`0` = camera's original). Only downscales, never upscales (e.g. `720` turns a 1080p stream into 720p photos) |
+| `PAINEL_LAYOUT` | `rodizio` | `rodizio` shows one camera at a time, full screen; `grade` shows all cameras at once, side by side (2 cameras = 2 columns; ignored with a single camera) |
+| `PAINEL_ROTACAO` | `10` | Seconds each camera stays on screen (`rodizio` layout) |
 | `PAINEL_PAUSA` | `2` | Minimum seconds between the frames `ffmpeg` hands over (on a Pi 1, `10` is a good value; the real cadence follows the camera's keyframes) |
 | `PAINEL_SO_QUADROS_CHAVE` | `1` | `1` decodes only keyframes (light, needed on a Pi 1); `0` decodes every frame |
 | `PAINEL_GRAVAR` | `1` | `0` turns recording off |

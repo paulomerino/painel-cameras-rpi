@@ -140,6 +140,20 @@ class TestConexaoContinua(unittest.TestCase):
         saida_original = cmd[cmd.index("[f]") + 11]  # logo depois das opções do -map [f]
         self.assertTrue(saida_original.endswith("CAM1.full.jpg"))
 
+    def test_altura_max_reduz_antes_de_dividir_as_saidas(self):
+        m = carregar({"PAINEL_CONFIG": "/nao/existe"})
+        env = {"CAM1_USER": "u", "CAM1_PASS": "p", "CAM1_HOST": "10.0.0.1", "CAM1_ALTURA_MAX": "720"}
+        cam = m.carregar_cameras(env)[0]
+        self.assertEqual(cam["altura_max"], 720)
+        grafo = m.comando_continuo(cam, "u", "p", 587, 330)
+        grafo = grafo[grafo.index("-filter_complex") + 1]
+        self.assertIn("min(ih,720)", grafo)
+        self.assertLess(grafo.index("min(ih,720)"), grafo.index("split=2"))
+        sem = m.carregar_cameras({k: v for k, v in env.items() if k != "CAM1_ALTURA_MAX"})[0]
+        self.assertEqual(sem["altura_max"], 0)
+        self.assertNotIn("min(ih", m.comando_continuo(sem, "u", "p", 587, 330)[
+            m.comando_continuo(sem, "u", "p", 587, 330).index("-filter_complex") + 1])
+
     def test_quadros_chave_pode_ser_desligado(self):
         m = carregar({"PAINEL_CONFIG": "/nao/existe", "PAINEL_SO_QUADROS_CHAVE": "0"})
         self.assertNotIn("-skip_frame", m.comando_continuo(CAM, "u", "p", 1174, 624))
@@ -173,6 +187,43 @@ class TestBarra(unittest.TestCase):
             ok = m.montar_quadro(CAM, 0, 400, 300, fundo, base, 5.0)
             velho = m.montar_quadro(CAM, 0, 400, 300, fundo, base, 5.0 + m.SEM_SINAL + 1)
         self.assertNotEqual(ok.crop((0, 230, 400, 300)).tobytes(), velho.crop((0, 230, 400, 300)).tobytes())
+
+
+class TestGrade(unittest.TestCase):
+    def test_geometria(self):
+        m = carregar({"PAINEL_CONFIG": "/nao/existe"})
+        g = m.celulas(2, 1174, 624)
+        self.assertEqual(g, [(0, m.BARRA, 587, 576), (587, m.BARRA, 587, 576)])
+        self.assertEqual(len(m.celulas(4, 1000, 600)), 4)
+        self.assertEqual(m.celulas(3, 1000, 600)[2][:2], (0, m.BARRA + (600 - m.BARRA) // 2))
+
+    def test_grade_tem_cada_camera_no_seu_lugar(self):
+        from unittest import mock
+        from PIL import Image
+        m = carregar({"PAINEL_CONFIG": "/nao/existe"})
+        cams = [CAM, dict(CAM, id="CAM2", nome="Quintal")]
+        m.estado.update({c["id"]: {"ok": 1.0, "erro": None, "falhas": 0} for c in cams})
+        geo = m.celulas(2, 400, 300)
+        w, h = geo[0][2], geo[0][3]
+        imgs = [Image.new("RGB", (w, h), (200, 0, 0)), Image.new("RGB", (w, h), (0, 0, 200))]
+        with mock.patch.object(m.time, "strftime", return_value="x"):
+            q = m.montar_grade(cams, geo, 400, 300, imgs, [1.0, 1.0])
+        self.assertEqual(q.size, (400, 300))
+        self.assertEqual(q.getpixel((10, 200)), (200, 0, 0))
+        self.assertEqual(q.getpixel((390, 200)), (0, 0, 200))
+
+    def test_camera_sem_imagem_nao_derruba_a_grade(self):
+        from unittest import mock
+        from PIL import Image
+        m = carregar({"PAINEL_CONFIG": "/nao/existe"})
+        cams = [CAM, dict(CAM, id="CAM2", nome="Quintal")]
+        m.estado.update({"CAM1": {"ok": 1.0, "erro": None, "falhas": 0},
+                         "CAM2": {"ok": None, "erro": "x", "falhas": 1}})
+        geo = m.celulas(2, 400, 300)
+        img = Image.new("RGB", (geo[0][2], geo[0][3]), (0, 200, 0))
+        with mock.patch.object(m.time, "strftime", return_value="x"):
+            q = m.montar_grade(cams, geo, 400, 300, [img, None], [1.0, None])
+        self.assertEqual(q.getpixel((10, 200)), (0, 200, 0))
 
 
 class TestGravacaoIntervalo(unittest.TestCase):

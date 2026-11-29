@@ -18,6 +18,7 @@ Uso:
 """
 import fcntl
 import functools
+import math
 import os
 import re
 import shutil
@@ -66,6 +67,9 @@ def opcao(nome, padrao):
 
 
 ROTACAO = int(opcao("PAINEL_ROTACAO", "10"))  # s de cada câmera na tela
+# "rodizio": uma câmera por vez na tela inteira; "grade": todas ao mesmo tempo
+# (com 1 câmera só, é sempre tela inteira).
+LAYOUT = opcao("PAINEL_LAYOUT", "rodizio").strip().lower()
 PAUSA = int(opcao("PAINEL_PAUSA", "2"))  # s entre capturas
 SEM_SINAL = 60  # s sem snapshot novo => "SEM SINAL"
 BARRA = 48  # altura da barra superior (px)
@@ -112,6 +116,9 @@ def carregar_cameras(env):
             "porta": int(env.get(cid + "_PORTA", "554")),
             "caminho": env.get(cid + "_CAMINHO", "/onvif1"),
             "transporte": transporte,
+            # Altura máxima das fotos (0 = original da câmera). Reduz o quadro uma vez,
+            # antes de gerar a foto gravada e a miniatura da tela.
+            "altura_max": int(env.get(cid + "_ALTURA_MAX", "0") or 0),
         })
     return cams
 
@@ -315,8 +322,11 @@ def comando_continuo(cam, usuario, senha, larg, alt):
     """
     destino = f"{PASTA}/{cam['id']}.jpg"
     destino_full = f"{PASTA}/{cam['id']}.full.jpg"
+    altura_max = cam.get("altura_max", 0)
+    # min(ih,N): nunca amplia; só reduz se a câmera entregar mais que N de altura.
+    reduz = f"scale=-2:'min(ih,{altura_max})':flags=bilinear," if altura_max else ""
     grafo = (
-        f"[0:v:0]select='isnan(prev_selected_t)+gte(t-prev_selected_t,{PAUSA})',split=2[f][r];"
+        f"[0:v:0]select='isnan(prev_selected_t)+gte(t-prev_selected_t,{PAUSA})',{reduz}split=2[f][r];"
         f"[r]scale={larg}:{alt}:force_original_aspect_ratio=decrease:flags=bilinear[t]"
     )
     saida = ["-fps_mode", "passthrough", "-q:v", "3", "-f", "image2", "-update", "1", "-atomic_writing", "1"]
@@ -474,6 +484,66 @@ def desenhar_barra(cam, indice, larg, base_barra, idade):
     return barra
 
 
+def celulas(n, larg, alt):
+    """Geometria da grade: (x, y, largura, altura) de cada câmera, abaixo da barra."""
+    colunas = math.ceil(math.sqrt(n))
+    linhas = math.ceil(n / colunas)
+    w, h = larg // colunas, (alt - BARRA) // linhas
+    return [((i % colunas) * w, BARRA + (i // colunas) * h, w, h) for i in range(n)]
+
+
+def carregar_celula(cam, w, h, cache):
+    """Snapshot da câmera centralizado numa célula w x h. Devolve (imagem ou None, mtime)."""
+    arq = f"{PASTA}/{cam['id']}.jpg"
+    try:
+        mt = os.stat(arq).st_mtime_ns
+    except OSError:
+        mt = None
+    if mt is not None and cache.get(cam["id"], (None,))[0] != mt:
+        try:
+            snap = Image.open(arq).convert("RGB")
+            celula = Image.new("RGB", (w, h), (0, 0, 0))
+            celula.paste(snap, ((w - snap.width) // 2, (h - snap.height) // 2))
+            cache[cam["id"]] = (mt, celula)
+        except OSError:
+            pass  # arquivo sendo trocado; mantém o anterior
+    ent = cache.get(cam["id"])
+    return (ent[1], ent[0]) if ent else (None, None)
+
+
+def desenhar_barra_grade(cams, geo, larg, idades):
+    """Barra superior da grade: nome e 'atualizado há Ns' de cada câmera, relógio à direita."""
+    barra = Image.new("RGB", (larg, BARRA), (15, 15, 15))
+    d = ImageDraw.Draw(barra)
+    for cam, (x, _, _, _), idade in zip(cams, geo, idades):
+        d.text((x + 10, 3), cam["nome"], font=fonte(24), fill=(255, 255, 255))
+        if idade is not None:
+            txt = "atualizado agora" if idade < 3 else f"atualizado há {int(idade)}s"
+            cor = (255, 120, 120) if idade > SEM_SINAL else (190, 190, 190)
+            d.text((x + 10, 29), txt, font=fonte(16), fill=cor)
+    relogio = time.strftime("%d/%m  %H:%M:%S")
+    caixa = d.textbbox((0, 0), relogio, font=fonte(24))
+    d.text((larg - (caixa[2] - caixa[0]) - 14, 3), relogio, font=fonte(24), fill=(255, 255, 255))
+    return barra
+
+
+def montar_grade(cams, geo, larg, alt, imagens, idades):
+    """Devolve a imagem RGB completa da tela com todas as câmeras lado a lado."""
+    quadro = Image.new("RGB", (larg, alt), (0, 0, 0))
+    for cam, (x, y, w, h), img, idade in zip(cams, geo, imagens, idades):
+        celula = img.copy() if img else Image.new("RGB", (w, h), (0, 0, 0))
+        d = ImageDraw.Draw(celula)
+        if img is None:
+            texto = "SEM SINAL" if estado[cam["id"]]["erro"] else "Conectando à câmera…"
+            centralizar(d, w, h, texto, fonte(30), (200, 200, 200))
+        elif idade is not None and idade > SEM_SINAL:
+            d.rectangle((0, h - 50, w, h), fill=(150, 0, 0))
+            centralizar(d, w, h * 2 - 50, "SEM SINAL", fonte(22), (255, 255, 255))
+        quadro.paste(celula, (x, y))
+    quadro.paste(desenhar_barra_grade(cams, geo, larg, idades), (0, 0))
+    return quadro
+
+
 def verificar(cams):
     """Modo --verificar: mostra a configuração (sem senhas) e testa uma captura por câmera."""
     os.makedirs(PASTA, exist_ok=True)
@@ -522,7 +592,11 @@ def main(argv):
         log(f"framebuffer inesperado: {larg}x{alt} {bpp}bpp stride={stride}")
         return EX_CONFIG
     larg_buf = stride // 4  # o fb tem preenchimento no fim de cada linha (ex.: 1184 px para 1174)
-    log(f"painel iniciado: tela {larg}x{alt}, {len(CAMERAS)} câmera(s), rodízio {ROTACAO}s")
+    grade = LAYOUT == "grade" and len(CAMERAS) > 1
+    geo = celulas(len(CAMERAS), larg, alt) if grade else None
+    tam_cam = (geo[0][2], geo[0][3]) if grade else (larg, alt)  # tamanho que o ffmpeg reduz cada quadro
+    modo = "grade" if grade else f"rodízio {ROTACAO}s"
+    log(f"painel iniciado: tela {larg}x{alt}, {len(CAMERAS)} câmera(s), {modo}")
 
     if GRAVAR:
         os.makedirs(GRAVAR_DIR, exist_ok=True)
@@ -531,7 +605,7 @@ def main(argv):
 
     modo_tty(KD_GRAPHICS)  # impede o console de desenhar por cima
     for cam in CAMERAS:
-        threading.Thread(target=laco_camera, args=(cam, larg, alt), daemon=True).start()
+        threading.Thread(target=laco_camera, args=(cam, *tam_cam), daemon=True).start()
     cache = {}
     fb = os.open(FB, os.O_WRONLY)
 
@@ -552,6 +626,27 @@ def main(argv):
     chave_anterior, ultimo_total = None, 0.0
     try:
         while not parar.is_set():
+            if grade:
+                imagens, mts, idades = [], [], []
+                for cam, (_, _, w, h) in zip(CAMERAS, geo):
+                    img, mt = carregar_celula(cam, w, h, cache)
+                    ok = estado[cam["id"]]["ok"]
+                    imagens.append(img)
+                    mts.append(mt)
+                    idades.append(time.monotonic() - ok if ok else None)
+                chave = tuple(
+                    (mt, img is None, bool(estado[c["id"]]["erro"]) if img is None else None,
+                     idade is not None and idade > SEM_SINAL)
+                    for c, img, mt, idade in zip(CAMERAS, imagens, mts, idades)
+                )
+                agora = time.monotonic()
+                if chave != chave_anterior or agora - ultimo_total > REFRESH_S:
+                    escrever(montar_grade(CAMERAS, geo, larg, alt, imagens, idades), alt)
+                    chave_anterior, ultimo_total = chave, agora
+                else:
+                    escrever(desenhar_barra_grade(CAMERAS, geo, larg, idades), BARRA)
+                parar.wait(1 - (time.time() % 1))
+                continue
             indice = int(time.time() // ROTACAO) % len(CAMERAS)
             cam = CAMERAS[indice]
             st = estado[cam["id"]]
