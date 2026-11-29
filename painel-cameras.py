@@ -71,7 +71,10 @@ ROTACAO = int(opcao("PAINEL_ROTACAO", "10"))  # s de cada câmera na tela
 # (com 1 câmera só, é sempre tela inteira).
 LAYOUT = opcao("PAINEL_LAYOUT", "rodizio").strip().lower()
 PAUSA = int(opcao("PAINEL_PAUSA", "2"))  # s entre capturas
-SEM_SINAL = 60  # s sem snapshot novo => "SEM SINAL"
+# s sem snapshot novo => "SEM SINAL"; na grade, a câmera sai da tela (offline)
+SEM_SINAL = int(opcao("PAINEL_OFFLINE_S", "60"))
+# Na grade, quantos quadros seguidos uma câmera offline precisa entregar para voltar à tela:
+VOLTA_QUADROS = int(opcao("PAINEL_VOLTA_QUADROS", "3"))
 BARRA = 48  # altura da barra superior (px)
 
 # Gravação das fotos: <GRAVAR_DIR>/<CAM>/<AAAA-MM-DD>/<HH-MM-SS>.jpg
@@ -91,6 +94,7 @@ KDSETMODE, KD_TEXT, KD_GRAPHICS = 0x4B3A, 0, 1
 parar = threading.Event()
 CAMERAS = []
 estado = {}
+tamanho = {}  # id da câmera -> (largura, altura) para o ffmpeg reduzir os quadros da tela
 
 
 def carregar_cameras(env):
@@ -361,6 +365,7 @@ def laco_camera(cam, larg, alt):
             if st["falhas"] == 0:
                 log(f"{cam['nome']}: sem credenciais em {ENV_ARQ}")
             st["falhas"] += 1
+            st["seguidos"] = 0
             parar.wait(10)
             continue
 
@@ -373,9 +378,11 @@ def laco_camera(cam, larg, alt):
         visto = mtime()  # quadro de uma execução anterior não conta como novo
         inicio = time.monotonic()
         recebeu = False
+        larg_c, alt_c = tamanho.get(cam["id"], (larg, alt))  # pode mudar com o layout da grade
+        st["tam"] = (larg_c, alt_c)
         with open(log_err, "w") as ferr:
             proc = subprocess.Popen(
-                comando_continuo(cam, usuario, senha, larg, alt),
+                comando_continuo(cam, usuario, senha, larg_c, alt_c),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=ferr,
             )
         try:
@@ -390,7 +397,10 @@ def laco_camera(cam, larg, alt):
                     elif st["ok"] is None:
                         log(f"{cam['nome']}: primeiro snapshot ok")
                     st.update(ok=time.monotonic(), erro=None, falhas=0)
+                    st["seguidos"] = st.get("seguidos", 0) + 1
                     gravar(cam)
+                if st.get("reiniciar"):
+                    break  # o layout mudou: o finally derruba o ffmpeg e ele volta com o novo tamanho
                 ultimo = max(inicio, st["ok"] or 0)
                 if time.monotonic() - ultimo > TRAVADO:
                     st["erro"] = "sem quadros novos"
@@ -399,6 +409,10 @@ def laco_camera(cam, larg, alt):
             _encerrar(proc)
         if parar.is_set():
             break
+        if st.get("reiniciar"):  # reinício planejado, não é falha da câmera
+            st["reiniciar"] = False
+            st["reinicio"] = time.monotonic()
+            continue
         try:
             with open(log_err, encoding="utf-8", errors="replace") as f:
                 erro = limpar(f.read(), senha)
@@ -409,6 +423,7 @@ def laco_camera(cam, larg, alt):
             log(f"{cam['nome']}: conexão perdida ({erro})")
         st["erro"] = erro
         st["falhas"] += 1
+        st["seguidos"] = 0
         parar.wait(min(60, 5 * st["falhas"]))
 
 
@@ -492,6 +507,41 @@ def celulas(n, larg, alt):
     return [((i % colunas) * w, BARRA + (i // colunas) * h, w, h) for i in range(n)]
 
 
+def atualizar_ativas(cams, ativas, agora, inicio):
+    """Quais câmeras ficam na grade. Devolve o novo conjunto de ids.
+
+    Sai da tela a câmera que passou de SEM_SINAL s sem quadro novo (contados do
+    último quadro, do último reinício do ffmpeg ou da partida do painel, o que
+    for mais recente). Offline, só volta depois de VOLTA_QUADROS quadros
+    seguidos, para a tela não alternar a cada falha curta.
+    """
+    novas = set(ativas)
+    for cam in cams:
+        st = estado[cam["id"]]
+        ref = max(st["ok"] or 0, st.get("reinicio") or 0, inicio)
+        parada = agora - ref > SEM_SINAL
+        if cam["id"] in novas:
+            if parada:
+                novas.discard(cam["id"])
+                st["seguidos"] = 0
+        elif not parada and st.get("seguidos", 0) >= VOLTA_QUADROS:
+            novas.add(cam["id"])
+    return novas
+
+
+def cameras_na_tela(cams, ativas):
+    """Câmeras ativas; se todas estiverem offline, mostra todas (cada uma com SEM SINAL)."""
+    return [c for c in cams if c["id"] in ativas] or list(cams)
+
+
+def ajustar_tamanho(cam, tam):
+    """Define o tamanho da miniatura da câmera; se mudou, manda o ffmpeg reiniciar com ele."""
+    st = estado[cam["id"]]
+    tamanho[cam["id"]] = tam
+    if st.get("tam") not in (None, tam):
+        st["reiniciar"] = True
+
+
 def carregar_celula(cam, w, h, cache):
     """Snapshot da câmera centralizado numa célula w x h. Devolve (imagem ou None, mtime)."""
     arq = f"{PASTA}/{cam['id']}.jpg"
@@ -499,12 +549,15 @@ def carregar_celula(cam, w, h, cache):
         mt = os.stat(arq).st_mtime_ns
     except OSError:
         mt = None
-    if mt is not None and cache.get(cam["id"], (None,))[0] != mt:
+    ent = cache.get(cam["id"])
+    if mt is not None and (ent is None or ent[0] != mt or ent[2] != (w, h)):
         try:
             snap = Image.open(arq).convert("RGB")
+            if snap.width > w or snap.height > h:  # foto de um tamanho anterior (célula mudou)
+                snap.thumbnail((w, h))
             celula = Image.new("RGB", (w, h), (0, 0, 0))
             celula.paste(snap, ((w - snap.width) // 2, (h - snap.height) // 2))
-            cache[cam["id"]] = (mt, celula)
+            cache[cam["id"]] = (mt, celula, (w, h))
         except OSError:
             pass  # arquivo sendo trocado; mantém o anterior
     ent = cache.get(cam["id"])
@@ -579,7 +632,7 @@ def main(argv):
         log(f"nenhuma câmera configurada em {ENV_ARQ} (precisa de CAM1_USER, CAM1_PASS e CAM1_HOST)")
         return EX_CONFIG
     CAMERAS[:] = cams
-    estado.update({c["id"]: {"ok": None, "erro": None, "falhas": 0} for c in cams})
+    estado.update({c["id"]: {"ok": None, "erro": None, "falhas": 0, "seguidos": 0} for c in cams})
     if "--verificar" in argv:
         return verificar(cams)
 
@@ -593,9 +646,11 @@ def main(argv):
         return EX_CONFIG
     larg_buf = stride // 4  # o fb tem preenchimento no fim de cada linha (ex.: 1184 px para 1174)
     grade = LAYOUT == "grade" and len(CAMERAS) > 1
-    geo = celulas(len(CAMERAS), larg, alt) if grade else None
-    tam_cam = (geo[0][2], geo[0][3]) if grade else (larg, alt)  # tamanho que o ffmpeg reduz cada quadro
-    modo = "grade" if grade else f"rodízio {ROTACAO}s"
+    if grade:  # tamanho inicial da miniatura de cada câmera (muda se alguma cair)
+        for cam, (_, _, w, h) in zip(CAMERAS, celulas(len(CAMERAS), larg, alt)):
+            tamanho[cam["id"]] = (w, h)
+    tam_cam = tamanho[CAMERAS[0]["id"]] if grade else (larg, alt)
+    modo = f"grade, offline após {SEM_SINAL}s" if grade else f"rodízio {ROTACAO}s"
     log(f"painel iniciado: tela {larg}x{alt}, {len(CAMERAS)} câmera(s), {modo}")
 
     if GRAVAR:
@@ -624,27 +679,40 @@ def main(argv):
     # cura qualquer coisa que tenha estragado o framebuffer.
     REFRESH_S = 60
     chave_anterior, ultimo_total = None, 0.0
+    inicio_painel = time.monotonic()
+    ativas = {c["id"] for c in CAMERAS}
+    na_tela_antes = None
     try:
         while not parar.is_set():
             if grade:
+                agora = time.monotonic()
+                ativas = atualizar_ativas(CAMERAS, ativas, agora, inicio_painel)
+                na_tela = cameras_na_tela(CAMERAS, ativas)
+                ids_na_tela = tuple(c["id"] for c in na_tela)
+                if ids_na_tela != na_tela_antes:
+                    nomes = ", ".join(c["nome"] for c in na_tela)
+                    off = [c["nome"] for c in CAMERAS if c["id"] not in ativas]
+                    log(f"na tela: {nomes}" + (f" (offline: {', '.join(off)})" if off else ""))
+                    na_tela_antes = ids_na_tela
+                geo = celulas(len(na_tela), larg, alt)
                 imagens, mts, idades = [], [], []
-                for cam, (_, _, w, h) in zip(CAMERAS, geo):
+                for cam, (_, _, w, h) in zip(na_tela, geo):
+                    ajustar_tamanho(cam, (w, h))
                     img, mt = carregar_celula(cam, w, h, cache)
                     ok = estado[cam["id"]]["ok"]
                     imagens.append(img)
                     mts.append(mt)
-                    idades.append(time.monotonic() - ok if ok else None)
-                chave = tuple(
+                    idades.append(agora - ok if ok else None)
+                chave = (ids_na_tela,) + tuple(
                     (mt, img is None, bool(estado[c["id"]]["erro"]) if img is None else None,
                      idade is not None and idade > SEM_SINAL)
-                    for c, img, mt, idade in zip(CAMERAS, imagens, mts, idades)
+                    for c, img, mt, idade in zip(na_tela, imagens, mts, idades)
                 )
-                agora = time.monotonic()
                 if chave != chave_anterior or agora - ultimo_total > REFRESH_S:
-                    escrever(montar_grade(CAMERAS, geo, larg, alt, imagens, idades), alt)
+                    escrever(montar_grade(na_tela, geo, larg, alt, imagens, idades), alt)
                     chave_anterior, ultimo_total = chave, agora
                 else:
-                    escrever(desenhar_barra_grade(CAMERAS, geo, larg, idades), BARRA)
+                    escrever(desenhar_barra_grade(na_tela, geo, larg, idades), BARRA)
                 parar.wait(1 - (time.time() % 1))
                 continue
             indice = int(time.time() // ROTACAO) % len(CAMERAS)

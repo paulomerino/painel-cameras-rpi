@@ -71,6 +71,8 @@ Uma câmera por prefixo `CAM1_`, `CAM2_`, …; a senha é lida literalmente (sem
 | `CAMn_TRANSPORTE` | `udp` | `udp` ou `tcp` (ver "Notas técnicas") |
 | `CAMn_ALTURA_MAX` | `0` | Altura máxima, em px, das fotos gravadas (`0` = original da câmera). Só reduz, nunca amplia (ex.: `720` transforma um stream 1080p em fotos 720p) |
 | `PAINEL_LAYOUT` | `rodizio` | `rodizio` mostra uma câmera por vez, em tela cheia; `grade` mostra todas ao mesmo tempo, lado a lado (2 câmeras = 2 colunas; ignorado com uma câmera só) |
+| `PAINEL_OFFLINE_S` | `60` | Segundos sem quadro novo para a câmera contar como offline. No layout `grade`, a câmera offline sai da tela e as outras ocupam o espaço (o `ffmpeg` delas reconecta no novo tamanho, ~30 s); também define o aviso "SEM SINAL" |
+| `PAINEL_VOLTA_QUADROS` | `3` | No layout `grade`, quadros seguidos que a câmera offline precisa entregar para voltar à tela (evita a tela alternar) |
 | `PAINEL_ROTACAO` | `10` | Segundos de cada câmera na tela (layout `rodizio`) |
 | `PAINEL_PAUSA` | `2` | Segundos mínimos entre os quadros que o `ffmpeg` entrega (no Pi 1, `10` é um bom valor; o ritmo real segue os quadros-chave da câmera) |
 | `PAINEL_SO_QUADROS_CHAVE` | `1` | `1` decodifica só quadros-chave (leve, necessário no Pi 1); `0` decodifica todos |

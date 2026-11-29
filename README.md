@@ -73,6 +73,8 @@ One camera per prefix: `CAM1_`, `CAM2_`, …. The password is read literally (no
 | `CAMn_TRANSPORTE` | `udp` | `udp` or `tcp` (see "Technical notes") |
 | `CAMn_ALTURA_MAX` | `0` | Maximum height in px of the recorded photos (`0` = camera's original). Only downscales, never upscales (e.g. `720` turns a 1080p stream into 720p photos) |
 | `PAINEL_LAYOUT` | `rodizio` | `rodizio` shows one camera at a time, full screen; `grade` shows all cameras at once, side by side (2 cameras = 2 columns; ignored with a single camera) |
+| `PAINEL_OFFLINE_S` | `60` | Seconds without a new frame before a camera counts as offline. In the `grade` layout an offline camera leaves the screen and the others take the space (reconnecting their `ffmpeg` at the new size, about 30 s); it also controls the "SEM SINAL" warning |
+| `PAINEL_VOLTA_QUADROS` | `3` | In the `grade` layout, consecutive frames an offline camera must deliver before it returns to the screen (avoids flapping) |
 | `PAINEL_ROTACAO` | `10` | Seconds each camera stays on screen (`rodizio` layout) |
 | `PAINEL_PAUSA` | `2` | Minimum seconds between the frames `ffmpeg` hands over (on a Pi 1, `10` is a good value; the real cadence follows the camera's keyframes) |
 | `PAINEL_SO_QUADROS_CHAVE` | `1` | `1` decodes only keyframes (light, needed on a Pi 1); `0` decodes every frame |

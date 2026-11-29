@@ -226,6 +226,78 @@ class TestGrade(unittest.TestCase):
         self.assertEqual(q.getpixel((10, 200)), (0, 200, 0))
 
 
+class TestCameraOffline(unittest.TestCase):
+    CAMS = [CAM, dict(CAM, id="CAM2", nome="Quintal")]
+
+    def novo(self, ok1, ok2, seg1=0, seg2=0):
+        m = carregar({"PAINEL_CONFIG": "/nao/existe"})
+        m.estado.update({
+            "CAM1": {"ok": ok1, "erro": None, "falhas": 0, "seguidos": seg1},
+            "CAM2": {"ok": ok2, "erro": None, "falhas": 0, "seguidos": seg2},
+        })
+        return m
+
+    def test_camera_sem_quadros_sai_da_tela_depois_do_limite(self):
+        m = self.novo(1000.0, 1000.0)
+        todas = {"CAM1", "CAM2"}
+        # 59 s depois do último quadro: ainda na tela
+        self.assertEqual(m.atualizar_ativas(self.CAMS, todas, 1059.0, 0.0), todas)
+        # CAM2 parou; CAM1 continua entregando
+        m.estado["CAM1"]["ok"] = 1100.0
+        self.assertEqual(m.atualizar_ativas(self.CAMS, todas, 1100.0 + 5, 0.0), {"CAM1"})
+        self.assertEqual(m.estado["CAM2"]["seguidos"], 0)
+
+    def test_so_volta_depois_de_quadros_seguidos(self):
+        m = self.novo(1100.0, 1100.0, seg1=5, seg2=2)
+        self.assertEqual(m.atualizar_ativas(self.CAMS, {"CAM1"}, 1102.0, 0.0), {"CAM1"})  # 2 < 3 quadros
+        m.estado["CAM2"]["seguidos"] = m.VOLTA_QUADROS
+        self.assertEqual(m.atualizar_ativas(self.CAMS, {"CAM1"}, 1102.0, 0.0), {"CAM1", "CAM2"})
+
+    def test_offline_com_quadro_velho_nao_volta_mesmo_com_contagem(self):
+        m = self.novo(1060.0, 1000.0, seg2=10)  # CAM1 entrega; CAM2 parou há >60 s
+        self.assertEqual(m.atualizar_ativas(self.CAMS, {"CAM1"}, 1000.0 + m.SEM_SINAL + 5, 0.0), {"CAM1"})
+
+    def test_partida_da_tempo_para_as_cameras_conectarem(self):
+        m = self.novo(None, None)
+        todas = {"CAM1", "CAM2"}
+        self.assertEqual(m.atualizar_ativas(self.CAMS, todas, 100.0 + m.SEM_SINAL - 1, 100.0), todas)
+        self.assertEqual(m.atualizar_ativas(self.CAMS, todas, 100.0 + m.SEM_SINAL + 1, 100.0), set())
+
+    def test_reinicio_planejado_renova_o_prazo(self):
+        m = self.novo(1000.0, 1000.0)
+        m.estado["CAM1"]["reinicio"] = 1050.0  # ffmpeg reiniciado por mudança de layout
+        self.assertEqual(m.atualizar_ativas(self.CAMS, {"CAM1"}, 1000.0 + m.SEM_SINAL + 30, 0.0), {"CAM1"})
+
+    def test_todas_offline_mostra_todas(self):
+        m = self.novo(1.0, 1.0)
+        self.assertEqual([c["id"] for c in m.cameras_na_tela(self.CAMS, set())], ["CAM1", "CAM2"])
+        self.assertEqual([c["id"] for c in m.cameras_na_tela(self.CAMS, {"CAM2"})], ["CAM2"])
+
+    def test_mudar_tamanho_pede_reinicio_do_ffmpeg(self):
+        m = self.novo(1.0, 1.0)
+        m.ajustar_tamanho(CAM, (587, 330))  # ffmpeg ainda não subiu (tam None): sem reinício
+        self.assertFalse(m.estado["CAM1"].get("reiniciar"))
+        m.estado["CAM1"]["tam"] = (587, 330)
+        m.ajustar_tamanho(CAM, (587, 330))
+        self.assertFalse(m.estado["CAM1"].get("reiniciar"))
+        m.ajustar_tamanho(CAM, (1174, 576))
+        self.assertTrue(m.estado["CAM1"]["reiniciar"])
+        self.assertEqual(m.tamanho["CAM1"], (1174, 576))
+
+    def test_celula_adapta_foto_de_tamanho_anterior(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as pasta:
+            m = carregar({"PAINEL_CONFIG": "/nao/existe"})
+            m.PASTA = pasta
+            Image.new("RGB", (1174, 576), (10, 200, 10)).save(f"{pasta}/CAM1.jpg")
+            cache = {}
+            img, mt = m.carregar_celula(CAM, 587, 330, cache)  # célula menor que a foto
+            self.assertEqual(img.size, (587, 330))
+            img2, mt2 = m.carregar_celula(CAM, 1174, 576, cache)  # célula maior, mesma foto
+            self.assertEqual(img2.size, (1174, 576))
+            self.assertEqual(mt, mt2)
+
+
 class TestGravacaoIntervalo(unittest.TestCase):
     def test_respeita_o_intervalo_entre_fotos(self):
         from unittest import mock
