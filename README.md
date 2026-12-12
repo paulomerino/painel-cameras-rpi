@@ -2,6 +2,8 @@
 
 [Português](README.pt-BR.md) · English
 
+Project page (in Portuguese): [paulomerino.com.br/laboratorio/painel-de-cameras](https://paulomerino.com.br/laboratorio/painel-de-cameras/)
+
 Turns an old Raspberry Pi (tested on a **Pi 1 Model B, ARMv6, ~175 MB of RAM**) into an IP-camera panel
 for an HDMI TV/monitor: it shows **snapshots** (one camera at a time, or **all cameras side by side**), saves
 the photos to disk and deletes the old ones automatically. No desktop, no browser, no Docker: a Python script
